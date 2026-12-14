@@ -73,6 +73,68 @@ variable "world_volume_size_gb" {
   }
 }
 
+variable "enable_world_backups" {
+  description = "Create automatic daily snapshots of the persistent world volume."
+  type        = bool
+  default     = true
+}
+
+variable "snapshot_retention_count" {
+  description = "Number of daily world snapshots to retain."
+  type        = number
+  default     = 7
+
+  validation {
+    condition     = var.snapshot_retention_count >= 1 && var.snapshot_retention_count <= 365
+    error_message = "snapshot_retention_count must be between 1 and 365."
+  }
+}
+
+variable "enable_termination_protection" {
+  description = "Prevent accidental EC2 API termination. Set false before destroying the stack."
+  type        = bool
+  default     = true
+}
+
+variable "enable_scheduled_shutdown" {
+  description = "Automatically start and stop the server on a schedule to reduce idle compute cost."
+  type        = bool
+  default     = false
+}
+
+variable "server_start_schedule" {
+  description = "EventBridge Scheduler expression for starting the server."
+  type        = string
+  default     = "cron(0 18 ? * FRI,SAT,SUN *)"
+
+  validation {
+    condition     = can(regex("^(cron\\(.+\\)|rate\\(.+\\))$", var.server_start_schedule))
+    error_message = "server_start_schedule must be a cron(...) or rate(...) expression."
+  }
+}
+
+variable "server_stop_schedule" {
+  description = "EventBridge Scheduler expression for stopping the server."
+  type        = string
+  default     = "cron(0 2 ? * SAT,SUN,MON *)"
+
+  validation {
+    condition     = can(regex("^(cron\\(.+\\)|rate\\(.+\\))$", var.server_stop_schedule))
+    error_message = "server_stop_schedule must be a cron(...) or rate(...) expression."
+  }
+}
+
+variable "schedule_timezone" {
+  description = "IANA time zone used by the server start and stop schedules."
+  type        = string
+  default     = "America/Chicago"
+
+  validation {
+    condition     = length(trimspace(var.schedule_timezone)) > 0
+    error_message = "schedule_timezone must not be empty."
+  }
+}
+
 variable "whitelist_enabled" {
   description = "Require players to be on the Minecraft whitelist."
   type        = bool

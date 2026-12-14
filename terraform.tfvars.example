@@ -4,6 +4,20 @@ minecraft_version   = "1.21.4"
 minecraft_port      = 25565
 minecraft_memory_mb = 1536
 
+# Keep seven daily world snapshots. Set false to disable snapshot creation.
+enable_world_backups    = true
+snapshot_retention_count = 7
+
+# Prevent accidental EC2 API termination. Set false before terraform destroy.
+enable_termination_protection = true
+
+# Optional cost-saving schedule. The defaults start Friday-Sunday evenings and
+# stop early Saturday-Monday mornings in America/Chicago.
+enable_scheduled_shutdown = false
+# server_start_schedule = "cron(0 18 ? * FRI,SAT,SUN *)"
+# server_stop_schedule  = "cron(0 2 ? * SAT,SUN,MON *)"
+# schedule_timezone     = "America/Chicago"
+
 # Add the Java usernames for your friends.
 whitelist_enabled   = true
 whitelist_usernames = ["FriendOne", "FriendTwo"]

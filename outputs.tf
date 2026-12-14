@@ -17,3 +17,8 @@ output "world_volume_id" {
   description = "Persistent EBS volume ID for the Minecraft world."
   value       = aws_ebs_volume.world.id
 }
+
+output "world_snapshot_policy_arn" {
+  description = "ARN of the daily world snapshot lifecycle policy, when enabled."
+  value       = var.enable_world_backups ? aws_dlm_lifecycle_policy.world[0].arn : null
+}

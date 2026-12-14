@@ -24,6 +24,8 @@ After `apply`, use the `minecraft_address` output in Minecraft's multiplayer men
 
 - The server is managed by systemd as `minecraft.service`.
 - The world and server files are stored on the persistent EBS volume mounted at `/mnt/minecraft`.
+- Daily EBS snapshots retain the last seven world versions by default.
+- EC2 system-check failures trigger automatic recovery, while instance-check failures trigger a reboot.
 - AWS SSM Session Manager is enabled. In the AWS console, open Systems Manager > Session Manager and start a session for the instance ID from the Terraform output.
 - Direct SSH is disabled by default. To enable it, set `admin_cidrs` and `ssh_public_key`.
 - The server starts automatically and restarts after failures.
@@ -57,11 +59,21 @@ boot script, which removes the mask symlink before recreating the unit.
 
 The first boot downloads the requested server jar and initializes the world. It can take several minutes.
 
+## Reliability
+
+The configuration uses a persistent EBS world volume, automatic daily DLM snapshots, EC2 status-check alarms, and API termination protection. The snapshot policy retains seven daily snapshots and is configurable with `snapshot_retention_count`.
+
+The system-status alarm recovers the instance on a healthy host, preserving the instance ID and attached EBS volume. The instance-status alarm reboots the instance when the guest operating system or network status check fails.
+
+Set `enable_termination_protection = false` before running `terraform destroy`; otherwise AWS prevents EC2 deletion.
+
 ## Cost and lifecycle
 
-The default `t3.small`, 20 GB gp3 world volume, and Elastic IP are intended for a small server. AWS charges for compute, storage, and Elastic IP usage. Destroying the Terraform stack removes the EC2 instance but preserves the world EBS volume because it has `prevent_destroy`. You must remove that lifecycle protection and explicitly destroy the volume when you want to delete the world.
+The default `t3.small`, 20 GB gp3 world volume, and Elastic IP are intended for a small server. AWS charges for compute, storage, snapshots, and Elastic IP usage. Destroying the Terraform stack removes the EC2 instance but preserves the world EBS volume because it has `prevent_destroy`. You must remove that lifecycle protection and explicitly destroy the volume when you want to delete the world.
 
-The server is not backed up automatically. For a production world, create periodic EBS snapshots.
+For a server that is only needed at certain times, set `enable_scheduled_shutdown = true`. EventBridge Scheduler then starts and stops the EC2 instance using `server_start_schedule`, `server_stop_schedule`, and `schedule_timezone`. The default schedule is Friday-Sunday evenings through early Monday morning in the America/Chicago time zone. Scheduled shutdowns stop EC2 compute billing while retaining the EBS volume and Elastic IP.
+
+The server has automatic daily EBS snapshots by default. Snapshot retention is configurable, and snapshots remain billed separately from the live world volume.
 
 ## Updating
 

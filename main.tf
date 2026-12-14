@@ -6,6 +6,8 @@ data "aws_ssm_parameter" "al2023" {
   name = "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64"
 }
 
+data "aws_partition" "current" {}
+
 resource "aws_vpc" "minecraft" {
   cidr_block           = "10.20.0.0/16"
   enable_dns_support   = true
@@ -132,13 +134,15 @@ resource "aws_key_pair" "minecraft" {
 }
 
 resource "aws_instance" "minecraft" {
-  ami                    = data.aws_ssm_parameter.al2023.value
-  instance_type          = var.instance_type
-  availability_zone      = aws_subnet.public.availability_zone
-  subnet_id              = aws_subnet.public.id
-  vpc_security_group_ids = [aws_security_group.minecraft.id]
-  iam_instance_profile   = aws_iam_instance_profile.minecraft.name
-  key_name               = length(aws_key_pair.minecraft) > 0 ? aws_key_pair.minecraft[0].key_name : null
+  ami                                  = data.aws_ssm_parameter.al2023.value
+  instance_type                        = var.instance_type
+  availability_zone                    = aws_subnet.public.availability_zone
+  subnet_id                            = aws_subnet.public.id
+  vpc_security_group_ids               = [aws_security_group.minecraft.id]
+  iam_instance_profile                 = aws_iam_instance_profile.minecraft.name
+  key_name                             = length(aws_key_pair.minecraft) > 0 ? aws_key_pair.minecraft[0].key_name : null
+  disable_api_termination              = var.enable_termination_protection
+  instance_initiated_shutdown_behavior = "stop"
 
   user_data = templatefile("${path.module}/user_data.sh.tftpl", {
     minecraft_version   = var.minecraft_version
@@ -192,6 +196,186 @@ resource "aws_volume_attachment" "world" {
   volume_id    = aws_ebs_volume.world.id
   instance_id  = aws_instance.minecraft.id
   force_detach = false
+}
+
+resource "aws_iam_role" "dlm" {
+  name = "minecraft-dlm-role"
+
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Action = "sts:AssumeRole"
+      Effect = "Allow"
+      Principal = {
+        Service = "dlm.amazonaws.com"
+      }
+    }]
+  })
+
+  tags = {
+    Name = "minecraft-dlm-role"
+  }
+}
+
+resource "aws_iam_role_policy_attachment" "dlm" {
+  role       = aws_iam_role.dlm.name
+  policy_arn = "arn:${data.aws_partition.current.partition}:iam::aws:policy/service-role/AWSDataLifecycleManagerServiceRole"
+}
+
+resource "aws_dlm_lifecycle_policy" "world" {
+  count = var.enable_world_backups ? 1 : 0
+
+  description        = "Daily Minecraft world snapshots"
+  execution_role_arn = aws_iam_role.dlm.arn
+  state              = "ENABLED"
+
+  policy_details {
+    resource_types = ["VOLUME"]
+    target_tags = {
+      Name = "minecraft-world"
+    }
+
+    schedule {
+      name = "daily-minecraft-world"
+
+      create_rule {
+        interval      = 24
+        interval_unit = "HOURS"
+        times         = ["04:00"]
+      }
+
+      retain_rule {
+        count = var.snapshot_retention_count
+      }
+
+      tags_to_add = {
+        SnapshotCreator = "DLM"
+      }
+
+      copy_tags = true
+    }
+  }
+
+  tags = {
+    Name = "minecraft-world-backups"
+  }
+}
+
+resource "aws_cloudwatch_metric_alarm" "system_check" {
+  alarm_name          = "minecraft-system-status-check"
+  alarm_description   = "Recover the Minecraft instance when the EC2 system status check fails."
+  comparison_operator = "GreaterThanThreshold"
+  evaluation_periods  = 2
+  metric_name         = "StatusCheckFailed_System"
+  namespace           = "AWS/EC2"
+  period              = 60
+  statistic           = "Maximum"
+  threshold           = 0
+  actions_enabled     = true
+  alarm_actions       = ["arn:${data.aws_partition.current.partition}:automate:${var.aws_region}:ec2:recover"]
+  treat_missing_data  = "missing"
+
+  dimensions = {
+    InstanceId = aws_instance.minecraft.id
+  }
+}
+
+resource "aws_cloudwatch_metric_alarm" "instance_check" {
+  alarm_name          = "minecraft-instance-status-check"
+  alarm_description   = "Reboot the Minecraft instance when the EC2 instance status check fails."
+  comparison_operator = "GreaterThanThreshold"
+  evaluation_periods  = 2
+  metric_name         = "StatusCheckFailed_Instance"
+  namespace           = "AWS/EC2"
+  period              = 60
+  statistic           = "Maximum"
+  threshold           = 0
+  actions_enabled     = true
+  alarm_actions       = ["arn:${data.aws_partition.current.partition}:automate:${var.aws_region}:ec2:reboot"]
+  treat_missing_data  = "missing"
+
+  dimensions = {
+    InstanceId = aws_instance.minecraft.id
+  }
+}
+
+resource "aws_iam_role" "scheduler" {
+  count = var.enable_scheduled_shutdown ? 1 : 0
+  name  = "minecraft-scheduler-role"
+
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Action = "sts:AssumeRole"
+      Effect = "Allow"
+      Principal = {
+        Service = "scheduler.amazonaws.com"
+      }
+    }]
+  })
+
+  tags = {
+    Name = "minecraft-scheduler-role"
+  }
+}
+
+resource "aws_iam_role_policy" "scheduler" {
+  count = var.enable_scheduled_shutdown ? 1 : 0
+  name  = "minecraft-scheduler-policy"
+  role  = aws_iam_role.scheduler[0].id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect   = "Allow"
+      Action   = ["ec2:StartInstances", "ec2:StopInstances"]
+      Resource = aws_instance.minecraft.arn
+    }]
+  })
+}
+
+resource "aws_scheduler_schedule" "start" {
+  count = var.enable_scheduled_shutdown ? 1 : 0
+
+  name                         = "minecraft-start"
+  description                  = "Start the Minecraft EC2 instance"
+  schedule_expression          = var.server_start_schedule
+  schedule_expression_timezone = var.schedule_timezone
+  state                        = "ENABLED"
+
+  flexible_time_window {
+    mode = "OFF"
+  }
+
+  target {
+    arn      = "arn:${data.aws_partition.current.partition}:scheduler:::aws-sdk:ec2:startInstances"
+    role_arn = aws_iam_role.scheduler[0].arn
+    input    = jsonencode({ InstanceIds = [aws_instance.minecraft.id] })
+  }
+
+  depends_on = [aws_iam_role_policy.scheduler]
+}
+
+resource "aws_scheduler_schedule" "stop" {
+  count = var.enable_scheduled_shutdown ? 1 : 0
+
+  name                         = "minecraft-stop"
+  description                  = "Stop the Minecraft EC2 instance"
+  schedule_expression          = var.server_stop_schedule
+  schedule_expression_timezone = var.schedule_timezone
+  state                        = "ENABLED"
+
+  flexible_time_window {
+    mode = "OFF"
+  }
+
+  target {
+    arn      = "arn:${data.aws_partition.current.partition}:scheduler:::aws-sdk:ec2:stopInstances"
+    role_arn = aws_iam_role.scheduler[0].arn
+    input    = jsonencode({ InstanceIds = [aws_instance.minecraft.id] })
+  }
+
+  depends_on = [aws_iam_role_policy.scheduler]
 }
 
 resource "aws_eip" "minecraft" {
