@@ -1,6 +1,9 @@
 #!/bin/bash
 set -euxo pipefail
 
+dnf install -y amazon-ssm-agent
+systemctl enable --now amazon-ssm-agent
+
 rm -f /etc/systemd/system/minecraft.service
 
 cat > /etc/systemd/system/minecraft.service <<EOF
@@ -72,21 +75,20 @@ chown -R minecraft:minecraft /mnt/minecraft
 
 cd /mnt/minecraft
 
-if [ ! -f .minecraft-version ] || [ "$(cat .minecraft-version)" != "$MINECRAFT_VERSION" ]; then
-  MANIFEST="$(mktemp)"
-  VERSION_JSON="$(mktemp)"
+if [ ! -f .minecraft-version ] || [ "$(cat .minecraft-version)" != "paper-$MINECRAFT_VERSION" ]; then
+  BUILDS_JSON="$(mktemp)"
   SERVER_JAR="$(mktemp)"
 
-  curl -fsSL "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json" > "$MANIFEST"
-  VERSION_URL="$(jq -er --arg version "$MINECRAFT_VERSION" '.versions[] | select(.id == $version) | .url' "$MANIFEST")"
-  curl -fsSL "$VERSION_URL" > "$VERSION_JSON"
-  SERVER_URL="$(jq -er '.downloads.server.url' "$VERSION_JSON")"
+  curl -fsSL "https://fill.papermc.io/v3/projects/paper/versions/$MINECRAFT_VERSION/builds" > "$BUILDS_JSON"
+  SERVER_URL="$(jq -er '.[0].downloads["server:default"].url' "$BUILDS_JSON")"
+  SERVER_SHA256="$(jq -er '.[0].downloads["server:default"].checksums.sha256' "$BUILDS_JSON")"
   curl -fL "$SERVER_URL" -o "$SERVER_JAR"
+  printf '%s  %s\n' "$SERVER_SHA256" "$SERVER_JAR" | sha256sum --check
 
   install -o minecraft -g minecraft -m 0644 "$SERVER_JAR" server.jar
-  printf '%s\n' "$MINECRAFT_VERSION" > .minecraft-version
+  printf 'paper-%s\n' "$MINECRAFT_VERSION" > .minecraft-version
   chown minecraft:minecraft .minecraft-version
-  rm -f "$MANIFEST" "$VERSION_JSON" "$SERVER_JAR"
+  rm -f "$BUILDS_JSON" "$SERVER_JAR"
 fi
 
 if [ ! -f eula.txt ]; then

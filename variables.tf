@@ -5,13 +5,13 @@ variable "aws_region" {
 }
 
 variable "instance_type" {
-  description = "EC2 instance type. t3.small is suitable for a few friends."
+  description = "EC2 instance type. t3.medium provides enough memory and CPU headroom for a few friends."
   type        = string
-  default     = "t3.small"
+  default     = "t3.medium"
 }
 
 variable "minecraft_version" {
-  description = "Vanilla Java Edition version to download."
+  description = "Minecraft Java Edition version for which to download the latest Paper build."
   type        = string
   default     = "26.4"
 
@@ -35,7 +35,7 @@ variable "minecraft_port" {
 variable "minecraft_memory_mb" {
   description = "Java heap size in MB. Leave enough RAM for the operating system."
   type        = number
-  default     = 1536
+  default     = 2048
 
   validation {
     condition     = var.minecraft_memory_mb >= 768 && var.minecraft_memory_mb <= 8192
