@@ -1,0 +1,19 @@
+output "minecraft_address" {
+  description = "Address to enter in the Minecraft Java Edition multiplayer menu."
+  value       = "${aws_eip.minecraft.public_ip}:${var.minecraft_port}"
+}
+
+output "minecraft_ip" {
+  description = "Static public IPv4 address of the server."
+  value       = aws_eip.minecraft.public_ip
+}
+
+output "instance_id" {
+  description = "EC2 instance ID. Use it for AWS SSM Session Manager."
+  value       = aws_instance.minecraft.id
+}
+
+output "world_volume_id" {
+  description = "Persistent EBS volume ID for the Minecraft world."
+  value       = aws_ebs_volume.world.id
+}

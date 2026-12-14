@@ -1,0 +1,133 @@
+#!/bin/bash
+set -euxo pipefail
+
+rm -f /etc/systemd/system/minecraft.service
+
+cat > /etc/systemd/system/minecraft.service <<EOF
+[Unit]
+Description=Minecraft Java Server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=minecraft
+Group=minecraft
+WorkingDirectory=/mnt/minecraft
+ExecStart=/usr/bin/java -Xms${minecraft_memory_mb}M -Xmx${minecraft_memory_mb}M -XX:+UseG1GC -jar server.jar nogui
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+systemctl daemon-reload
+systemctl enable minecraft.service
+
+dnf install -y java-25-amazon-corretto-headless jq curl-minimal
+
+MINECRAFT_VERSION="${minecraft_version}"
+MINECRAFT_PORT="${minecraft_port}"
+MINECRAFT_MEMORY_MB="${minecraft_memory_mb}"
+WHITELIST_ENABLED="${whitelist_enabled}"
+WHITELIST_USERNAMES='${whitelist_usernames}'
+MOTD="$(printf '%s' '${base64encode(motd)}' | base64 --decode)"
+GAMEMODE="${gamemode}"
+DIFFICULTY="${difficulty}"
+MAX_PLAYERS="${max_players}"
+PVP="${pvp}"
+ONLINE_MODE="${online_mode}"
+
+id -u minecraft >/dev/null 2>&1 || useradd --system --home-dir /mnt/minecraft --shell /usr/sbin/nologin minecraft
+
+mkdir -p /mnt/minecraft
+
+DEVICE=""
+for attempt in $(seq 1 300); do
+  for candidate in /dev/nvme1n1 /dev/xvdf /dev/sdf; do
+    if [ -b "$candidate" ]; then
+      DEVICE="$candidate"
+      break 2
+    fi
+  done
+  sleep 2
+done
+
+if [ -z "$DEVICE" ]; then
+  echo "Minecraft world volume was not attached after 600 seconds" >&2
+  exit 1
+fi
+
+if ! blkid "$DEVICE" >/dev/null 2>&1; then
+  mkfs -t ext4 "$DEVICE"
+fi
+
+UUID="$(blkid -s UUID -o value "$DEVICE")"
+if ! grep -q "UUID=$UUID" /etc/fstab; then
+  echo "UUID=$UUID /mnt/minecraft ext4 defaults,nofail 0 2" >> /etc/fstab
+fi
+mount -a
+chown -R minecraft:minecraft /mnt/minecraft
+
+cd /mnt/minecraft
+
+if [ ! -f .minecraft-version ] || [ "$(cat .minecraft-version)" != "$MINECRAFT_VERSION" ]; then
+  MANIFEST="$(mktemp)"
+  VERSION_JSON="$(mktemp)"
+  SERVER_JAR="$(mktemp)"
+
+  curl -fsSL "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json" > "$MANIFEST"
+  VERSION_URL="$(jq -er --arg version "$MINECRAFT_VERSION" '.versions[] | select(.id == $version) | .url' "$MANIFEST")"
+  curl -fsSL "$VERSION_URL" > "$VERSION_JSON"
+  SERVER_URL="$(jq -er '.downloads.server.url' "$VERSION_JSON")"
+  curl -fL "$SERVER_URL" -o "$SERVER_JAR"
+
+  install -o minecraft -g minecraft -m 0644 "$SERVER_JAR" server.jar
+  printf '%s\n' "$MINECRAFT_VERSION" > .minecraft-version
+  chown minecraft:minecraft .minecraft-version
+  rm -f "$MANIFEST" "$VERSION_JSON" "$SERVER_JAR"
+fi
+
+if [ ! -f eula.txt ]; then
+  printf 'eula=true\n' > eula.txt
+  chown minecraft:minecraft eula.txt
+fi
+
+if [ ! -f server.properties ]; then
+  cat > server.properties <<EOF
+server-port=$MINECRAFT_PORT
+server-ip=0.0.0.0
+motd=$MOTD
+gamemode=$GAMEMODE
+difficulty=$DIFFICULTY
+max-players=$MAX_PLAYERS
+pvp=$PVP
+online-mode=$ONLINE_MODE
+white-list=$WHITELIST_ENABLED
+enforce-whitelist=$WHITELIST_ENABLED
+enable-rcon=false
+view-distance=10
+simulation-distance=10
+max-tick-time=60000
+network-compression-threshold=256
+spawn-protection=16
+EOF
+  chown minecraft:minecraft server.properties
+fi
+
+if [ "$WHITELIST_ENABLED" = "true" ] && [ ! -f whitelist.json ]; then
+  printf '[]\n' > whitelist.json
+  printf '%s\n' "$WHITELIST_USERNAMES" | jq -r '.[]' |
+  while read -r username; do
+    PROFILE="$(curl -fsSL "https://api.mojang.com/users/profiles/minecraft/$username")"
+    RAW_UUID="$(printf '%s' "$PROFILE" | jq -er '.id')"
+    UUID="$(printf '%s' "$RAW_UUID" | sed 's/\(........\)\(....\)\(....\)\(....\)\(............\)/\1-\2-\3-\4-\5/')"
+    jq --arg name "$username" --arg uuid "$UUID" \
+      '. += [{"name": $name, "uuid": $uuid}]' whitelist.json > whitelist.json.tmp
+    mv whitelist.json.tmp whitelist.json
+  done
+  chown minecraft:minecraft whitelist.json
+fi
+
+systemctl enable --now minecraft.service

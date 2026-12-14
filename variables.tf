@@ -1,0 +1,150 @@
+variable "aws_region" {
+  description = "AWS region in which to deploy the server."
+  type        = string
+  default     = "us-east-1"
+}
+
+variable "instance_type" {
+  description = "EC2 instance type. t3.small is suitable for a few friends."
+  type        = string
+  default     = "t3.small"
+}
+
+variable "minecraft_version" {
+  description = "Vanilla Java Edition version to download."
+  type        = string
+  default     = "26.4"
+
+  validation {
+    condition     = can(regex("^[A-Za-z0-9_.-]+$", var.minecraft_version))
+    error_message = "minecraft_version may contain only letters, numbers, dots, underscores, and hyphens."
+  }
+}
+
+variable "minecraft_port" {
+  description = "TCP port used by the Minecraft server."
+  type        = number
+  default     = 25565
+
+  validation {
+    condition     = var.minecraft_port >= 1 && var.minecraft_port <= 65535
+    error_message = "minecraft_port must be between 1 and 65535."
+  }
+}
+
+variable "minecraft_memory_mb" {
+  description = "Java heap size in MB. Leave enough RAM for the operating system."
+  type        = number
+  default     = 1536
+
+  validation {
+    condition     = var.minecraft_memory_mb >= 768 && var.minecraft_memory_mb <= 8192
+    error_message = "minecraft_memory_mb must be between 768 and 8192."
+  }
+}
+
+variable "minecraft_ingress_cidrs" {
+  description = "IPv4 CIDRs allowed to connect to the Minecraft port."
+  type        = list(string)
+  default     = ["0.0.0.0/0"]
+}
+
+variable "admin_cidrs" {
+  description = "IPv4 CIDRs allowed to use SSH. Empty disables SSH ingress."
+  type        = list(string)
+  default     = []
+}
+
+variable "ssh_public_key" {
+  description = "Optional SSH public key for direct EC2 access. Leave empty to use AWS SSM."
+  type        = string
+  default     = ""
+  sensitive   = true
+}
+
+variable "world_volume_size_gb" {
+  description = "Persistent EBS volume size for the Minecraft world."
+  type        = number
+  default     = 20
+
+  validation {
+    condition     = var.world_volume_size_gb >= 8 && var.world_volume_size_gb <= 1024
+    error_message = "world_volume_size_gb must be between 8 and 1024."
+  }
+}
+
+variable "whitelist_enabled" {
+  description = "Require players to be on the Minecraft whitelist."
+  type        = bool
+  default     = true
+}
+
+variable "whitelist_usernames" {
+  description = "Minecraft Java usernames to resolve and add to the whitelist on first boot."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition = alltrue([
+      for username in var.whitelist_usernames :
+      can(regex("^[A-Za-z0-9_]{1,16}$", username))
+    ])
+    error_message = "Each whitelist username must be 1-16 letters, numbers, or underscores."
+  }
+}
+
+variable "motd" {
+  description = "Message shown in the server list."
+  type        = string
+  default     = "A Minecraft server on AWS"
+
+  validation {
+    condition     = !can(regex("[\\r\\n]", var.motd))
+    error_message = "motd must not contain newline characters."
+  }
+}
+
+variable "gamemode" {
+  description = "Default player game mode."
+  type        = string
+  default     = "survival"
+
+  validation {
+    condition     = contains(["survival", "creative", "adventure", "spectator"], var.gamemode)
+    error_message = "gamemode must be survival, creative, adventure, or spectator."
+  }
+}
+
+variable "difficulty" {
+  description = "Server difficulty."
+  type        = string
+  default     = "normal"
+
+  validation {
+    condition     = contains(["peaceful", "easy", "normal", "hard"], var.difficulty)
+    error_message = "difficulty must be peaceful, easy, normal, or hard."
+  }
+}
+
+variable "max_players" {
+  description = "Maximum number of simultaneous players."
+  type        = number
+  default     = 10
+
+  validation {
+    condition     = var.max_players >= 1 && var.max_players <= 100
+    error_message = "max_players must be between 1 and 100."
+  }
+}
+
+variable "pvp" {
+  description = "Allow player-versus-player combat."
+  type        = bool
+  default     = true
+}
+
+variable "online_mode" {
+  description = "Verify players through Mojang/Microsoft authentication."
+  type        = bool
+  default     = true
+}
