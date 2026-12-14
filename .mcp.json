@@ -1,0 +1,16 @@
+{
+	"mcpServers": {
+		"minecraft-server": {
+			"type": "stdio",
+			"command": "/Users/maxwell/.local/share/mcp-servers/minecraft-server-mcp/bin/python",
+			"args": [
+				"-m",
+				"smc"
+			],
+			"env": {
+				"MINECRAFT_LOG_LEVEL": "INFO",
+				"MINECRAFT_LOG_FILE": "smc-server.log"
+			}
+		}
+	}
+}
