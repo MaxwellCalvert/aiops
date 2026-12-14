@@ -2,6 +2,10 @@
 
 This Terraform configuration deploys a Paper Minecraft Java server on a single EC2 instance. It creates a VPC, public subnet, security group, SSM-enabled EC2 instance, persistent EBS world volume, and static Elastic IP.
 
+It also installs the SMC plugin and exposes its HTTP API only on the EC2
+instance's localhost interface. The local MCP server connects through an SSM
+port-forwarding tunnel.
+
 ## Requirements
 
 - Terraform 1.5 or newer
@@ -19,6 +23,85 @@ terraform apply
 ```
 
 After `apply`, use the `minecraft_address` output in Minecraft's multiplayer menu.
+
+## MCP server and monitoring
+
+The SMC plugin is installed in `/mnt/minecraft/plugins`. Its configuration is
+stored in `/mnt/minecraft/plugins/SMC/config.yml`, and its API key is stored
+as a SecureString parameter and is available from Terraform:
+
+```bash
+terraform output -raw mcp_api_key
+```
+
+Install AWS CLI v2 and the Session Manager plugin on the local machine.
+Then start the SSM tunnel:
+
+```bash
+chmod +x scripts/start-minecraft-mcp-tunnel.sh
+scripts/start-minecraft-mcp-tunnel.sh
+```
+
+Keep that terminal open. The project [MCP configuration](.vscode/mcp.json)
+starts `minecraft-server-mcp` from a dedicated Python 3.12 virtual environment.
+The MCP SDK is pinned to `mcp==1.25.0` because it retains the package's
+`list_tools` and `call_tool` decorators while supporting the current MCP
+protocol version.
+call the `connect` tool with:
+
+```json
+{
+  "url": "http://127.0.0.1:8080",
+  "api_key": "THE_VALUE_FROM_TERRAFORM_OUTPUT",
+  "timeout": 10
+}
+```
+
+The package's `status` tool reports basic server status. For TPS and MSPT,
+call `send_command` with `tps` and `mspt`:
+
+```json
+{
+  "api_key": "THE_VALUE_FROM_TERRAFORM_OUTPUT",
+  "commands": ["tps", "mspt"]
+}
+```
+
+To change the server's simulation distance, call `set_simulation_distance`
+with an integer from 1 through 32:
+
+```json
+{
+  "api_key": "THE_VALUE_FROM_TERRAFORM_OUTPUT",
+  "distance": 12
+}
+```
+
+The tool updates the live server and persists `simulation-distance` in
+`server.properties`.
+
+The SMC plugin API is bound to `127.0.0.1`, so it is not exposed through the
+AWS security group. The SSM tunnel is the only supported local connection path.
+
+### Lag response
+
+When reviewing `get_logs` output, check the TPS and MSPT messages:
+
+- A TPS value below 15 indicates lag.
+- An MSPT average, minimum, or maximum above 50 indicates lag.
+
+If either threshold is crossed, provide one immediate, low-downtime mitigation
+and one infrastructure change that may prevent the issue in future. For an
+immediate mitigation, request permission to call `set_simulation_distance`
+with a suggested distance of 5. The tool changes the live server without a
+restart and persists the setting. If permission is denied or unavailable,
+leave the server unchanged.
+
+For future prevention, suggest changing `instance_type` in `terraform.tfvars`
+from the default burstable `t3.medium` to a compute-optimized instance such as
+`c6i.large`, followed by `terraform plan` and `terraform apply`. This is a
+potential CPU-capacity improvement, not a guarantee that every lag source will
+be removed.
 
 ## Administration
 

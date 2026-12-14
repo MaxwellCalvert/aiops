@@ -28,7 +28,16 @@ EOF
 systemctl daemon-reload
 systemctl enable minecraft.service
 
-dnf install -y java-25-amazon-corretto-headless jq curl-minimal
+dnf install -y java-25-amazon-corretto-headless java-25-amazon-corretto-devel jq curl-minimal git maven unzip
+
+if ! command -v aws >/dev/null 2>&1; then
+  AWS_CLI_ZIP="$(mktemp)"
+  curl -fL "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o "$AWS_CLI_ZIP"
+  unzip -q "$AWS_CLI_ZIP" -d /tmp
+  /tmp/aws/install
+  rm -f "$AWS_CLI_ZIP"
+  rm -rf /tmp/aws
+fi
 
 MINECRAFT_VERSION="${minecraft_version}"
 MINECRAFT_PORT="${minecraft_port}"
@@ -41,6 +50,10 @@ DIFFICULTY="${difficulty}"
 MAX_PLAYERS="${max_players}"
 PVP="${pvp}"
 ONLINE_MODE="${online_mode}"
+AWS_REGION="${aws_region}"
+MCP_API_KEY_NAME="${mcp_api_key_name}"
+MCP_HTTP_PORT="${mcp_http_port}"
+MCP_PLUGIN_REF="${mcp_plugin_ref}"
 
 id -u minecraft >/dev/null 2>&1 || useradd --system --home-dir /mnt/minecraft --shell /usr/sbin/nologin minecraft
 
@@ -131,5 +144,162 @@ if [ "$WHITELIST_ENABLED" = "true" ] && [ ! -f whitelist.json ]; then
   done
   chown minecraft:minecraft whitelist.json
 fi
+
+mkdir -p /mnt/minecraft/plugins
+
+if [ ! -f /mnt/minecraft/plugins/SMC-Plugin.jar ] ||
+   [ ! -f /mnt/minecraft/plugins/.smc-plugin-ref ] ||
+[ "$(cat /mnt/minecraft/plugins/.smc-plugin-ref)" != "$MCP_PLUGIN_REF-26.4-simulation-distance-restart-success" ]; then
+  MCP_SOURCE="$(mktemp -d)"
+  git clone --no-checkout https://github.com/Ver-zhzh/MCP-For-Minecraft-Server.git "$MCP_SOURCE"
+  git -C "$MCP_SOURCE" fetch --depth 1 origin "$MCP_PLUGIN_REF"
+  git -C "$MCP_SOURCE" checkout --detach "$MCP_PLUGIN_REF"
+
+  sed -i \
+    's/return isVersionBetween(version, "1.18", "1.21");/return version.startsWith("26.") || isVersionBetween(version, "1.18", "1.21");/' \
+    "$MCP_SOURCE/plugin/src/main/java/com/smc/plugin/version/VersionAdapterFactory.java"
+  sed -i \
+    's/String apiKey = session.getHeaders().get("x-api-key");/String apiKey = null;\n        for (Map.Entry<String, String> header : session.getHeaders().entrySet()) {\n            if ("x-api-key".equalsIgnoreCase(header.getKey())) {\n                apiKey = header.getValue();\n                break;\n            }\n        }/' \
+    "$MCP_SOURCE/plugin/src/main/java/com/smc/plugin/api/HttpApiServer.java"
+  MCP_SOURCE="$MCP_SOURCE" python3 - <<'PY'
+import os
+from pathlib import Path
+
+source = (
+    Path(os.environ["MCP_SOURCE"])
+    / "plugin/src/main/java/com/smc/plugin/api/HttpApiServer.java"
+)
+text = source.read_text()
+
+endpoint_old = '''            } else if (uri.equals("/api/command") && method == Method.POST) {
+                return handleCommand(session);
+'''
+endpoint_new = '''            } else if (uri.equals("/api/command") && method == Method.POST) {
+                return handleCommand(session);
+            } else if (uri.equals("/api/simulation-distance") && method == Method.POST) {
+                return handleSimulationDistance(session);
+'''
+if endpoint_old not in text:
+    raise SystemExit("SMC command endpoint was not found")
+text = text.replace(endpoint_old, endpoint_new, 1)
+
+method_marker = '''    private Response handleCommand(IHTTPSession session) {
+'''
+method = '''    private Response handleSimulationDistance(IHTTPSession session) {
+        try {
+            Map<String, String> files = new HashMap<>();
+            session.parseBody(files);
+            String body = files.get("postData");
+            Map<String, Object> bodyMap = gson.fromJson(body, Map.class);
+            Object distanceObj = bodyMap.get("distance");
+
+            if (!(distanceObj instanceof Number)) {
+                Map<String, String> error = new HashMap<>();
+                error.put("error", "Invalid distance");
+                error.put("message", "distance must be an integer");
+                return newFixedLengthResponse(Response.Status.BAD_REQUEST, "application/json", gson.toJson(error));
+            }
+
+            double numericDistance = ((Number) distanceObj).doubleValue();
+            if (numericDistance != Math.rint(numericDistance)) {
+                Map<String, String> error = new HashMap<>();
+                error.put("error", "Invalid distance");
+                error.put("message", "distance must be an integer");
+                return newFixedLengthResponse(Response.Status.BAD_REQUEST, "application/json", gson.toJson(error));
+            }
+
+            int distance = (int) numericDistance;
+            if (distance < 1 || distance > 32) {
+                Map<String, String> error = new HashMap<>();
+                error.put("error", "Invalid distance");
+                error.put("message", "distance must be between 1 and 32");
+                return newFixedLengthResponse(Response.Status.BAD_REQUEST, "application/json", gson.toJson(error));
+            }
+
+            java.nio.file.Path propertiesPath = java.nio.file.Paths.get("server.properties");
+            List<String> lines = java.nio.file.Files.readAllLines(
+                    propertiesPath, java.nio.charset.StandardCharsets.UTF_8);
+            List<String> updatedLines = new ArrayList<>();
+            boolean found = false;
+            for (String line : lines) {
+                if (line.startsWith("simulation-distance=")) {
+                    updatedLines.add("simulation-distance=" + distance);
+                    found = true;
+                } else {
+                    updatedLines.add(line);
+                }
+            }
+            if (!found) {
+                updatedLines.add("simulation-distance=" + distance);
+            }
+            java.nio.file.Files.write(
+                    propertiesPath,
+                    updatedLines,
+                    java.nio.charset.StandardCharsets.UTF_8,
+                    java.nio.file.StandardOpenOption.TRUNCATE_EXISTING,
+                    java.nio.file.StandardOpenOption.WRITE);
+
+            try {
+                Bukkit.dispatchCommand(Bukkit.getConsoleSender(), "stop");
+            } catch (Exception stopException) {
+                plugin.getLogger().warning(
+                        "Stop command dispatched asynchronously: " + stopException.getMessage());
+            }
+
+            Map<String, Object> response = new HashMap<>();
+            response.put("success", true);
+            response.put("distance", distance);
+            return newFixedLengthResponse(
+                    Response.Status.OK, "application/json", gson.toJson(response));
+        } catch (Exception e) {
+            plugin.getLogger().log(Level.SEVERE, "Error in /api/simulation-distance", e);
+            Map<String, String> error = new HashMap<>();
+            error.put("error", "Failed to set simulation distance");
+            error.put("message", e.getMessage());
+            return newFixedLengthResponse(
+                    Response.Status.INTERNAL_ERROR, "application/json", gson.toJson(error));
+        }
+    }
+
+'''
+if method_marker not in text:
+    raise SystemExit("SMC command handler was not found")
+text = text.replace(method_marker, method + method_marker, 1)
+source.write_text(text)
+PY
+
+  cd "$MCP_SOURCE/plugin"
+  mvn -B clean package
+  install -o minecraft -g minecraft -m 0644 target/SMC-Plugin.jar /mnt/minecraft/plugins/SMC-Plugin.jar
+  printf '%s\n' "$MCP_PLUGIN_REF-26.4-simulation-distance-restart-success" > /mnt/minecraft/plugins/.smc-plugin-ref
+  chown minecraft:minecraft /mnt/minecraft/plugins/.smc-plugin-ref
+
+  rm -rf "$MCP_SOURCE"
+fi
+
+MCP_API_KEY="$(aws ssm get-parameter \
+  --region "$AWS_REGION" \
+  --name "$MCP_API_KEY_NAME" \
+  --with-decryption \
+  --query 'Parameter.Value' \
+  --output text)"
+
+mkdir -p /mnt/minecraft/plugins/SMC
+cat > /mnt/minecraft/plugins/SMC/config.yml <<EOF
+http:
+  enabled: true
+  host: "127.0.0.1"
+  port: $MCP_HTTP_PORT
+  api-key: "$MCP_API_KEY"
+logging:
+  buffer-size: 10000
+  retention-hours: 24
+commands:
+  timeout-seconds: 30
+  blacklist:
+    - "stop"
+    - "restart"
+EOF
+chown -R minecraft:minecraft /mnt/minecraft/plugins
 
 systemctl enable --now minecraft.service

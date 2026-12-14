@@ -22,3 +22,9 @@ output "world_snapshot_policy_arn" {
   description = "ARN of the daily world snapshot lifecycle policy, when enabled."
   value       = var.enable_world_backups ? aws_dlm_lifecycle_policy.world[0].arn : null
 }
+
+output "mcp_api_key" {
+  description = "API key used to connect the MCP server to the SMC plugin."
+  value       = aws_ssm_parameter.mcp_api_key.value
+  sensitive   = true
+}

@@ -43,6 +43,40 @@ variable "minecraft_memory_mb" {
   }
 }
 
+variable "mcp_api_key" {
+  description = "Optional API key for the SMC plugin. A random key is generated when omitted."
+  type        = string
+  default     = null
+  sensitive   = true
+
+  validation {
+    condition     = var.mcp_api_key == null || length(var.mcp_api_key) >= 32
+    error_message = "mcp_api_key must be at least 32 characters when provided."
+  }
+}
+
+variable "mcp_http_port" {
+  description = "Localhost-only port used by the SMC plugin HTTP API."
+  type        = number
+  default     = 8080
+
+  validation {
+    condition     = var.mcp_http_port >= 1 && var.mcp_http_port <= 65535
+    error_message = "mcp_http_port must be between 1 and 65535."
+  }
+}
+
+variable "mcp_plugin_ref" {
+  description = "Git commit used to build the SMC plugin."
+  type        = string
+  default     = "44d008cfe611c8d3944a756dbd872c0c8da66d9a"
+
+  validation {
+    condition     = can(regex("^[0-9a-f]{40}$", var.mcp_plugin_ref))
+    error_message = "mcp_plugin_ref must be a full 40-character Git commit SHA."
+  }
+}
+
 variable "minecraft_ingress_cidrs" {
   description = "IPv4 CIDRs allowed to connect to the Minecraft port."
   type        = list(string)

@@ -121,6 +121,37 @@ resource "aws_iam_role_policy_attachment" "minecraft_ssm" {
   policy_arn = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
 }
 
+resource "random_password" "mcp_api_key" {
+  length           = 48
+  special          = true
+  override_special = "_-"
+}
+
+resource "aws_ssm_parameter" "mcp_api_key" {
+  name        = "/minecraft-server/mcp-api-key"
+  description = "API key for the localhost-only SMC plugin HTTP API"
+  type        = "SecureString"
+  value       = coalesce(var.mcp_api_key, random_password.mcp_api_key.result)
+
+  tags = {
+    Name = "minecraft-mcp-api-key"
+  }
+}
+
+resource "aws_iam_role_policy" "mcp_parameter" {
+  name = "minecraft-mcp-parameter-read"
+  role = aws_iam_role.minecraft.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect   = "Allow"
+      Action   = ["ssm:GetParameter"]
+      Resource = aws_ssm_parameter.mcp_api_key.arn
+    }]
+  })
+}
+
 resource "aws_iam_instance_profile" "minecraft" {
   name = "minecraft-ec2-ssm-profile"
   role = aws_iam_role.minecraft.name
@@ -156,6 +187,10 @@ resource "aws_instance" "minecraft" {
     max_players         = var.max_players
     pvp                 = var.pvp
     online_mode         = var.online_mode
+    aws_region          = var.aws_region
+    mcp_api_key_name    = aws_ssm_parameter.mcp_api_key.name
+    mcp_http_port       = var.mcp_http_port
+    mcp_plugin_ref      = var.mcp_plugin_ref
   })
   user_data_replace_on_change = true
 
